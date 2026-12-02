@@ -280,7 +280,7 @@
                 </div>
                 <div class="info-item">
                     <div class="info-label">Data</div>
-                    <input type="date" id="data" data-manus_clickable="true" data-manus_click_id="5">
+                    <input type="date" id="data" onchange="carregarRosAtrasadas()" data-manus_clickable="true" data-manus_click_id="5">
                 </div>
             </div>
         </header>
@@ -640,6 +640,7 @@
         function closeModal(id) { document.getElementById(id).style.display = 'none'; }
 
         async function aoMudarSetor() {
+            const consultaRos = carregarRosAtrasadas();
             const setor = document.getElementById('setor').value;
             const auditor1 = document.getElementById('auditor1');
             const auditor2 = document.getElementById('auditor2');
@@ -647,15 +648,69 @@
             if (!setor) {
                 auditor1.value = '';
                 auditor2.value = '';
-                await carregarAcoesReais();
+                await Promise.allSettled([carregarAcoesReais(), consultaRos]);
                 return;
             }
 
-            // As duas consultas são independentes: uma busca as ações e a outra a escala.
+            // As consultas de ações, escala e ROs são independentes.
             await Promise.allSettled([
                 carregarAcoesReais(),
-                carregarAuditoresEscalados(setor)
+                carregarAuditoresEscalados(setor),
+                consultaRos
             ]);
+        }
+
+        let consultaRosAtual = 0;
+
+        async function carregarRosAtrasadas() {
+            const consulta = ++consultaRosAtual;
+            const setor = document.getElementById('setor').value;
+            const data = document.getElementById('data').value;
+            const box = document.getElementById('ros-5.5');
+            const obs = document.querySelector('input[data-cod="5.5"]');
+            const opcoes = [...document.querySelectorAll('input[name="5.5"]')];
+            opcoes.forEach(opcao => { opcao.checked = false; });
+            obs.value = '';
+            calcularScore('auto');
+
+            if (!setor || !data) {
+                box.textContent = 'Selecione o setor e a data para verificar as ROs.';
+                return;
+            }
+            box.textContent = 'Consultando ROs em atraso...';
+            try {
+                const url = new URL(URL_PLANILHA);
+                url.search = new URLSearchParams({ tipo: 'ros', setor, data, _: Date.now() });
+                const resposta = await fetch(url, { cache: 'no-store' });
+                if (!resposta.ok) throw new Error('HTTP ' + resposta.status);
+                const resultado = await resposta.json();
+                if (consulta !== consultaRosAtual) return;
+                if (resultado.grupo !== 'Filial' || !Array.isArray(resultado.ros)) {
+                    throw new Error('O Apps Script não confirmou a consulta de ROs da Filial.');
+                }
+
+                const ros = resultado.ros;
+                opcoes[ros.length ? 0 : 1].checked = true;
+                obs.value = ros.length
+                    ? `${ros.length} RO(s) em atraso: ${ros.map(ro => ro.ro).join(', ')}`
+                    : 'Nenhuma RO em atraso encontrada para o setor.';
+                box.innerHTML = ros.length
+                    ? '<strong>🔴 Não atende</strong>' + ros.map(ro =>
+                        `<div>RO ${escapeHtml(ro.ro)} — em atraso desde ${escapeHtml(ro.emAtraso)} · ${escapeHtml(ro.unidade)}</div>`
+                      ).join('')
+                    : '<strong>🟢 Atende — nenhuma RO em atraso.</strong>';
+                calcularScore('auto');
+            } catch (erro) {
+                if (consulta === consultaRosAtual) {
+                    box.textContent = 'Não foi possível consultar as ROs da Filial. ' + erro.message;
+                }
+            }
+        }
+
+        function escapeHtml(valor) {
+            return String(valor == null ? '' : valor)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
         }
 
         async function carregarAuditoresEscalados(setorSelecionado) {
@@ -749,6 +804,10 @@
             const setor = document.getElementById('setor').value, aud1 = document.getElementById('auditor1').value;
             if(!setor || !aud1) return alert("Por favor, preencha o Setor e pelo menos o Auditor 1!");
             
+            if (!document.querySelector('input[name="5.5"]:checked')) {
+                return alert('Aguarde ou repita a consulta das ROs da Filial antes de salvar.');
+            }
+
             const loading = document.getElementById('loading');
             const loadingText = document.getElementById('loadingText');
             loading.style.display = 'flex';
@@ -773,7 +832,7 @@
             };
             
             loadingText.innerText = "Processando Checklist...";
-            const sensoMap = { 'utilizacao': ['1.1','1.2','1.3'], 'ordenacao': ['2.1','2.2','2.3','2.4'], 'limpeza': ['3.1','3.2'], 'padronizacao': ['4.1','4.2'], 'auto': ['5.1','5.2','5.3','5.4'] };
+            const sensoMap = { 'utilizacao': ['1.1','1.2','1.3'], 'ordenacao': ['2.1','2.2','2.3','2.4'], 'limpeza': ['3.1','3.2'], 'padronizacao': ['4.1','4.2'], 'auto': ['5.1','5.2','5.3','5.4','5.5'] };
             let totalPerc = 0;
             for (let sId in sensoMap) {
                 let sP = 0;
@@ -851,13 +910,29 @@
                 { id: 'auto', nome: '5. SHITSUKE - SENSO DE AUTO DISCIPLINA', itens: [
                     { cod: '5.1', label: '5.1. O lixo é descartado de forma correta?', lembrete: 'Lixeiros conforme identificação (orgânico, reciclável)...' },
                     { cod: '5.3', label: '5.3. Informações e indicadores atualizados?', lembrete: 'Quadros de metas, OTIF, qualidade, auditoria 5S...' },
-                    { cod: '5.4', label: '5.4. Tratativa de problemas anteriores?', lembrete: 'Ações do plano anterior executadas ou em andamento...' }
+                    { cod: '5.4', label: '5.4. Tratativa de problemas anteriores?', lembrete: 'Ações do plano anterior executadas ou em andamento...' },
+                    { cod: '5.5', label: '5.5. As ROs do setor são apresentadas dentro do prazo?', lembrete: 'Verificação automática das ROs que estavam em atraso na data da auditoria.' }
                 ]}
             ];
             let html = '';
             checklist.forEach(senso => {
                 html += `<div class="senso-card"><div class="senso-header"><span class="senso-title">${senso.nome}</span><span class="senso-score" id="score-${senso.id}">0%</span></div>`;
                 senso.itens.forEach(it => {
+                    if (it.cod === '5.5') {
+                        html += `
+                        <div class="item" id="item-5.5" style="border-left: 4px solid #2563eb; background: #f8fbff;">
+                            <div class="item-label">${it.label}</div>
+                            <div class="item-lembrete">${it.lembrete}</div>
+                            <div class="radio-group">
+                                <label class="radio-wrapper"><input type="radio" name="5.5" value="0" disabled onchange="calcularScore('auto')"><div class="radio-label">🔴 Não atende</div></label>
+                                <label class="radio-wrapper"><input type="radio" name="5.5" value="3" disabled onchange="calcularScore('auto')"><div class="radio-label">🟢 Atende</div></label>
+                            </div>
+                            <input type="text" class="obs-input" data-cod="5.5" placeholder="ROs em atraso / observação..." readonly>
+                            <div id="ros-5.5" style="font-size:12px; margin-top:8px; color:#475569; line-height:1.55;">Selecione o setor para verificar as ROs.</div>
+                        </div>`;
+                        return;
+                    }
+
                     html += `
                     <div class="item">
                         <div class="item-label">${it.label}</div>
@@ -929,6 +1004,7 @@
             const novaSenha = document.getElementById('newAdminPass').value.trim();
             if (!novaSenha) return alert('Informe uma senha administrativa para este dispositivo.');
             URL_PLANILHA = url;
+            carregarRosAtrasadas();
             const salvoUrl = gravarConfiguracaoLocal(url);
             const salvoSenha = gravarSenhaAdministrativa(novaSenha);
             const aviso = document.getElementById('setupWarning');
@@ -944,7 +1020,7 @@
         function limparFormulario() { if(confirm("Deseja limpar todos os campos?")) location.reload(); }
         
         function calcularScore(sid) {
-            const sensoMap = { 'utilizacao': ['1.1','1.2','1.3'], 'ordenacao': ['2.1','2.2','2.3','2.4'], 'limpeza': ['3.1','3.2'], 'padronizacao': ['4.1','4.2'], 'auto': ['5.1','5.2','5.3','5.4'] };
+            const sensoMap = { 'utilizacao': ['1.1','1.2','1.3'], 'ordenacao': ['2.1','2.2','2.3','2.4'], 'limpeza': ['3.1','3.2'], 'padronizacao': ['4.1','4.2'], 'auto': ['5.1','5.2','5.3','5.4','5.5'] };
             const ids = sensoMap[sid]; let total = 0, count = 0;
             ids.forEach(id => { const v = document.querySelector(`input[name="${id}"]:checked`); if(v) { total += parseInt(v.value); count++; } });
             const perc = count ? (total / (ids.length * 3) * 100).toFixed(1) : 0;
